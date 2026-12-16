@@ -1,0 +1,27 @@
+[package]
+name = "pink-board-desktop"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[dependencies]
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["runtime_shaders", "font-kit"] }
+async-channel = "2"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "stream"] }
+tokio = { version = "1", features = ["rt", "time", "macros", "net"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSControl", "NSSecureTextField", "NSTextField", "NSText", "NSView", "NSAppearance", "NSFont", "NSCell", "NSWindow", "NSPanel", "NSScreen", "NSWorkspace", "NSAccessibility"] }
+raw-window-handle = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSString"] }
+security-framework = "3"
+tempfile = "3"
+
+[profile.dev]
+debug = 0
+
+[features]
+visual-test = ["gpui_platform/test-support"]

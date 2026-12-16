@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="PinkBoard">
+  <defs>
+    <mask id="separation" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+      <path fill="#fff" d="M0 0h64v64H0z"/>
+      <path d="m23 38 11 11 21-25" fill="none" stroke="#000" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+    </mask>
+  </defs>
+  <path d="m9 31 11 11 24-28" mask="url(#separation)" fill="none" stroke="#9c9c9c" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="m23 38 11 11 21-25" fill="none" stroke="#f3f3f3" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

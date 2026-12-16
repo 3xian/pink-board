@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleExecutable</key><string>Pink Board</string>
+    <key>CFBundleIdentifier</key><string>app.pinkboard.desktop</string>
+    <key>CFBundleName</key><string>PinkBoard</string>
+    <key>CFBundleDisplayName</key><string>PinkBoard</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleIconFile</key><string>PinkBoard.icns</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>LSUIElement</key><true/>
+</dict></plist>

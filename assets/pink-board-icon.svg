@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="PinkBoard">
+  <path d="M96 342c0-186 60-246 246-246h340c186 0 246 60 246 246v340c0 186-60 246-246 246H342c-186 0-246-60-246-246z" fill="#f8f8f8" stroke="#d8d8d8" stroke-width="8"/>
+  <g transform="translate(224 224) scale(9)">
+  <defs>
+    <mask id="separation" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+      <path fill="#fff" d="M0 0h64v64H0z"/>
+      <path d="m23 38 11 11 21-25" fill="none" stroke="#000" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+    </mask>
+  </defs>
+  <path d="m9 31 11 11 24-28" mask="url(#separation)" fill="none" stroke="#767676" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="m23 38 11 11 21-25" fill="none" stroke="#202020" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

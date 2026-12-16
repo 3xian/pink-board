@@ -1,0 +1,19 @@
+[Unit]
+Description=PinkBoard task API
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+Environment=PINK_BOARD_BIND=127.0.0.1:8787
+EnvironmentFile=/etc/pink-board.env
+ExecStart=/usr/local/bin/pink-board-server
+Restart=on-failure
+RestartSec=5
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
