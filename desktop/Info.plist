@@ -7,7 +7,7 @@
     <key>CFBundleDisplayName</key><string>PinkBoard</string>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleVersion</key><string>1</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleShortVersionString</key><string>1.0.0</string>
     <key>CFBundleIconFile</key><string>PinkBoard.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>NSHighResolutionCapable</key><true/>
