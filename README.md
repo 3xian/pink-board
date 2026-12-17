@@ -5,52 +5,74 @@
 
 # PinkBoard
 
-A compact macOS task board with a Rust server for Linux. Agents POST their entire
-latest task list; the server replaces the previous list and broadcasts it to
-every connected app. Task lists stay in memory and are cleared when the server restarts.
+A small desktop board for live agent progress. See what's running, how far it's
+gone, and what's finished without switching to a terminal. PinkBoard sits in a
+corner of your desktop on macOS or Windows.
 
-<img src="assets/pinkboard-desktop.png" width="336" height="274" alt="PinkBoard for macOS with two sample tasks in progress and one completed.">
+**[Download for macOS or Windows](https://github.com/3xian/pink-board/releases/latest)**
+&nbsp;|&nbsp; **[Agent Reporting API](docs/agent-api.md)**
 
-**Reporting from an agent?** See the [Agent Reporting API](docs/agent-api.md).
+<img src="assets/pinkboard-desktop.png" width="336" height="274" alt="PinkBoard on macOS, showing two sample tasks in progress and one completed.">
 
-## Open the Mac app
+## Get running
 
-1. With Rust via rustup and the Apple developer tools installed, run `(cd desktop && ./package.sh)` from the project root.
-2. Open `desktop/target/debug/PinkBoard.app` and enter your **Server URL** and **Token** in **Settings**. The default URL is for a local server.
-3. Click **Save & Connect**. The token is saved to macOS Keychain for that server only after the connection succeeds.
-
-Click the gear or press **⌘,** to open **Settings** again. PinkBoard starts in the
-bottom-right corner and stays above ordinary windows by default. Turn off
-**Always on Top** to let other windows cover it. The preference applies
-immediately and is remembered between launches.
-
-## Run a local server
-
-On macOS or Linux with Rust 1.89+, run from the project root:
+**Start the server.** From the repository root on Linux or macOS, with Rust 1.89+
+and OpenSSL:
 
 ```sh
-export PINK_BOARD_TOKEN="$(openssl rand -hex 32)"  # Local test token
+export PINK_BOARD_TOKEN="$(openssl rand -hex 32)"
 cargo run --locked --manifest-path server/Cargo.toml
 ```
 
-Use `http://127.0.0.1:8787` and the same token in Settings and your agent. Stop the server with Ctrl+C.
+**Open the app.** Extract the release archive. Open `PinkBoard.app` on Apple
+silicon (not notarized), or run the portable `PinkBoard.exe` on x64 Windows 10
+or 11 with .NET Framework 4.8. In **Settings**,
+enter `http://127.0.0.1:8787` for a server on the same machine, or your own HTTPS
+server URL. Enter the board token and choose **Save & Connect**. The app saves
+the token only after connecting, using Keychain on macOS and DPAPI on Windows.
+
+**Send a report.** Post a task list using the [Agent Reporting API](docs/agent-api.md).
+Each connected desktop gets the update as it happens. On Windows, click the
+notification-area icon to show or hide the board; close the app from its tray menu.
+See the [Windows guide](windows/README.md) for source builds and demo mode.
+
+## How updates work
+
+A standard report replaces the whole task list. If you enable the optional scoped
+reporting endpoint, its separate write-only token can replace only its own task
+list; standard reports keep updating their own list. Every desktop sees the
+combined board. The server stores only the latest lists in memory. A restart
+clears them.
+
+## Pair with ChatGPT Sites (optional)
+
+Build your own private Site if you want a reporting agent to publish through MCP.
+The Site forwards reports to the Linux server you run separately. No Site Worker
+or public plugin ships with PinkBoard.
+
+```mermaid
+flowchart LR
+    A["Reporting agent"] --> S["Private ChatGPT Site<br/>MCP tool"]
+    S -->|"HTTPS POST /v1/report<br/>Write-only token"| P["Linux PinkBoard server<br/>Latest lists in RAM"]
+    P -->|"SSE"| M["macOS"]
+    P -->|"SSE"| W["Windows"]
+```
+
+1. **Enable scoped reports.** On your Linux server, set a separate
+   `PINK_BOARD_REPORT_TOKEN`. The [Agent Reporting API](docs/agent-api.md)
+   describes the write-only endpoint and the `dot:` task namespace.
+2. **Build the private tool.** Follow [OpenAI's Sites MCP guide](https://help.openai.com/en/articles/20001547-hosting-a-plugin-with-chatgpt-sites).
+   Keep the Site owner-only and verify the authenticated owner in the tool.
+   Store only the write-only report token as a server-side Site secret. Forward
+   complete `dot:` task snapshots over HTTPS to `POST /v1/report`.
+3. **Connect and test.** Privately publish the Site, connect its plugin to the
+   reporting agent, and send a synthetic report. The desktop apps keep using
+   the standard board token and receive updates through server-sent events.
 
 ## Host on Linux
 
-```sh
-cargo build --release --locked --manifest-path server/Cargo.toml
-```
+Build with `cargo build --release --locked --manifest-path server/Cargo.toml`.
+The [example systemd unit](server/pink-board.service) runs the Rust server
+unprivileged on loopback. Keep the token private and use HTTPS for remote access.
 
-See the [example systemd unit](server/pink-board.service) for running the service unprivileged on loopback. Keep the token private and use HTTPS for access outside loopback.
-
-## Verify
-
-```sh
-./scripts/smoke.sh
-```
-
-The smoke test uses loopback only. It checks whole-list replacement, concurrent clients, and an empty board after restart.
-
-## License
-
-[MIT](LICENSE) © 2026 Pink.
+[MIT](LICENSE). Copyright 2026 Pink.
