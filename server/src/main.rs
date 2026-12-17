@@ -11,20 +11,19 @@ use axum::{
         IntoResponse, Response, Sse,
         sse::{Event, KeepAlive},
     },
-    routing::get,
+    routing::{get, post},
 };
-use board::{JsonObject, SNAPSHOT_LIMIT, Snapshot};
+use board::{Board, JsonObject, ReplaceError, SNAPSHOT_LIMIT, Snapshot, Source};
 use serde_json::json;
 use subtle::ConstantTimeEq;
-use tokio::sync::watch;
 use tokio_stream::{StreamExt, wrappers::WatchStream};
 
-type App = watch::Sender<Arc<str>>;
+type App = Arc<Board>;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let token = env::var("PINK_BOARD_TOKEN").unwrap_or_default();
-    if token.is_empty() || token.len() > 512 || !token.bytes().all(|b| b.is_ascii_graphic()) {
+    if !valid_token(&token) {
         return Err(
             "set PINK_BOARD_TOKEN to 1–512 printable ASCII characters without spaces".into(),
         );
@@ -32,23 +31,43 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bind: SocketAddr = env::var("PINK_BOARD_BIND")
         .unwrap_or_else(|_| "127.0.0.1:8787".into())
         .parse()?;
-    let latest = watch::Sender::new(Snapshot::default().encode()?);
-    let api = Router::new()
+    let report_token = match env::var("PINK_BOARD_REPORT_TOKEN") {
+        Ok(value) if valid_token(&value) && value.len() >= 32 && value != token => Some(value),
+        Err(env::VarError::NotPresent) => None,
+        _ => return Err("PINK_BOARD_REPORT_TOKEN must be distinct and 32–512 printable ASCII characters without spaces".into()),
+    };
+    let board = Arc::new(Board::new(report_token.is_some())?);
+    let mut api = Router::new()
         .route("/tasks", get(tasks).post(replace))
         .route("/events", get(events))
         .layer(DefaultBodyLimit::max(SNAPSHOT_LIMIT))
         .layer(middleware::from_fn_with_state(
             Arc::<str>::from(token),
             authorize,
-        ))
-        .with_state(latest);
+        ));
+    if let Some(report_token) = report_token {
+        // Do not share the legacy authorization middleware or credential.
+        api = api.merge(
+            Router::new()
+                .route("/report", post(report))
+                .layer(DefaultBodyLimit::max(SNAPSHOT_LIMIT))
+                .layer(middleware::from_fn_with_state(
+                    Arc::<str>::from(report_token),
+                    authorize,
+                )),
+        );
+    }
     let router = Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .nest("/v1", api);
+        .nest("/v1", api.with_state(board));
     let listener = tokio::net::TcpListener::bind(bind).await?;
     eprintln!("Pink Board listening on {}", listener.local_addr()?);
     axum::serve(listener, router).await?;
     Ok(())
+}
+
+fn valid_token(token: &str) -> bool {
+    !token.is_empty() && token.len() <= 512 && token.bytes().all(|b| b.is_ascii_graphic())
 }
 
 fn error(status: StatusCode, message: &'static str) -> Response {
@@ -81,7 +100,7 @@ async fn authorize(State(token): State<Arc<str>>, request: Request, next: Next) 
 }
 
 async fn tasks(State(latest): State<App>) -> Response {
-    let current = latest.borrow().clone();
+    let current = latest.snapshot();
     snapshot_response(&current)
 }
 
@@ -97,6 +116,21 @@ async fn replace(
     State(latest): State<App>,
     body: Result<Json<JsonObject<Snapshot>>, JsonRejection>,
 ) -> Response {
+    replace_from(&latest, body, Source::Legacy)
+}
+
+async fn report(
+    State(latest): State<App>,
+    body: Result<Json<JsonObject<Snapshot>>, JsonRejection>,
+) -> Response {
+    replace_from(&latest, body, Source::Dot)
+}
+
+fn replace_from(
+    board: &Board,
+    body: Result<Json<JsonObject<Snapshot>>, JsonRejection>,
+    source: Source,
+) -> Response {
     let snapshot = match body {
         Ok(Json(JsonObject(snapshot))) => snapshot,
         Err(err) => {
@@ -109,20 +143,22 @@ async fn replace(
     if let Err(message) = snapshot.validate() {
         return error(StatusCode::UNPROCESSABLE_ENTITY, message);
     }
-    let Ok(json) = snapshot.encode() else {
-        return error(
+    match board.replace(snapshot, source) {
+        Ok(Some(json)) => snapshot_response(&json),
+        Ok(None) => StatusCode::NO_CONTENT.into_response(),
+        Err(ReplaceError::Scope) => error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "task id outside publisher scope",
+        ),
+        Err(ReplaceError::Capacity) => error(
+            StatusCode::CONFLICT,
+            "reported list would exceed board capacity",
+        ),
+        Err(ReplaceError::Encode) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "unable to encode task list",
-        );
-    };
-    latest.send_if_modified(|current| {
-        if current == &json {
-            return false;
-        }
-        *current = json.clone();
-        true
-    });
-    snapshot_response(&json)
+        ),
+    }
 }
 
 async fn events(State(latest): State<App>) -> impl IntoResponse {

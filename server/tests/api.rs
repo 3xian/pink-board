@@ -9,11 +9,13 @@ use reqwest::{Client, Response, StatusCode};
 use serde_json::{Value, json};
 
 const TOKEN: &str = "test-only-loopback";
+const REPORT_TOKEN: &str = "synthetic-loopback-report-token-32";
 
 fn command() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_pink-board-server"));
     command
         .env("PINK_BOARD_TOKEN", TOKEN)
+        .env_remove("PINK_BOARD_REPORT_TOKEN")
         .env("PINK_BOARD_BIND", "127.0.0.1:0")
         // A legacy path that cannot be opened: memory-only servers ignore it.
         .env("PINK_BOARD_DATA", "/dev/null/pink-board-state.json")
@@ -36,8 +38,18 @@ impl Drop for Server {
 
 impl Server {
     fn start() -> Self {
+        Self::with_command(command())
+    }
+
+    fn with_report() -> Self {
+        let mut command = command();
+        command.env("PINK_BOARD_REPORT_TOKEN", REPORT_TOKEN);
+        Self::with_command(command)
+    }
+
+    fn with_command(mut command: Command) -> Self {
         let mut server = Self {
-            process: command().spawn().unwrap(),
+            process: command.spawn().unwrap(),
             origin: String::new(),
             client: Client::builder()
                 .no_proxy()
@@ -69,6 +81,16 @@ impl Server {
             .await
             .unwrap()
             .error_for_status()
+            .unwrap()
+    }
+
+    async fn report(&self, value: &Value) -> Response {
+        self.client
+            .post(self.url("report"))
+            .bearer_auth(REPORT_TOKEN)
+            .json(value)
+            .send()
+            .await
             .unwrap()
     }
 
@@ -393,4 +415,169 @@ fn startup_rejects_missing_token() {
             .status
             .success()
     );
+}
+
+#[tokio::test]
+async fn report_is_opt_in_and_independent_of_legacy_tokens_and_ids() {
+    let disabled = Server::start();
+    let reserved = board(&[task("dot:ordinary-id-before-enable", 1)]);
+    accepted(&disabled, &reserved).await;
+    assert_eq!(
+        disabled.report(&board(&[])).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(current(&disabled).await, reserved);
+
+    let server = Server::with_report();
+    let legacy = task("legacy:build", 5);
+    let legacy_board = board(std::slice::from_ref(&legacy));
+    accepted(&server, &legacy_board).await;
+    let mut update = task("dot:build", 42);
+    update["model"] = json!("Astra 6.3");
+    update["thinking_level"] = json!("High");
+    let response = server.report(&board(std::slice::from_ref(&update))).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(response.bytes().await.unwrap().is_empty());
+
+    for request in [
+        server
+            .client
+            .get(server.url("tasks"))
+            .bearer_auth(REPORT_TOKEN),
+        server
+            .client
+            .get(server.url("events"))
+            .bearer_auth(REPORT_TOKEN),
+        server
+            .client
+            .post(server.url("tasks"))
+            .bearer_auth(REPORT_TOKEN)
+            .json(&board(&[])),
+        server
+            .client
+            .post(server.url("report"))
+            .bearer_auth(TOKEN)
+            .json(&board(&[])),
+        server.client.post(server.url("report")).json(&board(&[])),
+    ] {
+        assert_eq!(
+            request.send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    let combined = board(&[legacy, update.clone()]);
+    assert_eq!(current(&server).await, combined);
+    let mut desktop = server.get("events").await;
+    assert_eq!(snapshot(&mut desktop).await, combined);
+    for bad in [
+        board(&[task("legacy:build", 10)]),
+        board(&[task("dot:", 20)]),
+        board(&[update.clone(), update]),
+    ] {
+        assert_eq!(
+            server.report(&bad).await.status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    assert_eq!(
+        server.post(&reserved).await.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(current(&server).await, combined);
+
+    assert_eq!(
+        server.report(&board(&[])).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(snapshot(&mut desktop).await, legacy_board);
+    assert_eq!(current(&server).await, legacy_board);
+}
+
+#[tokio::test]
+async fn concurrent_sources_replace_their_own_snapshots_without_lost_updates() {
+    let server = Server::with_report();
+    for i in 0..16 {
+        let dot = [
+            task(&format!("dot:{i}-b"), 80),
+            task(&format!("dot:{i}-a"), 90),
+        ];
+        let legacy = [
+            task(&format!("legacy:{i}-a"), 10),
+            task(&format!("legacy:{i}-b"), 100),
+        ];
+        let legacy_list = board(&legacy);
+        let dot_list = board(&dot);
+        let (legacy_response, dot_response) =
+            tokio::join!(server.post(&legacy_list), server.report(&dot_list));
+        assert_eq!(legacy_response.status(), StatusCode::OK);
+        assert_eq!(legacy_response.json::<Value>().await.unwrap(), legacy_list);
+        assert_eq!(dot_response.status(), StatusCode::NO_CONTENT);
+        let merged = board(&[
+            legacy[0].clone(),
+            legacy[1].clone(),
+            dot[0].clone(),
+            dot[1].clone(),
+        ]);
+        assert_eq!(current(&server).await, merged);
+        assert_eq!(snapshot(&mut server.get("events").await).await, merged);
+    }
+    accepted(&server, &board(&[])).await;
+    assert_eq!(
+        current(&server).await,
+        board(&[task("dot:15-b", 80), task("dot:15-a", 90)])
+    );
+    drop(server);
+    assert_eq!(current(&Server::with_report()).await, board(&[]));
+}
+
+#[tokio::test]
+async fn report_overflow_never_drops_any_legacy_task_or_commits() {
+    let server = Server::with_report();
+    let mut legacy = (0..255)
+        .map(|i| task(&format!("legacy:{i}"), 1))
+        .collect::<Vec<_>>();
+    accepted(&server, &board(&legacy)).await;
+    assert_eq!(
+        server
+            .report(&board(&[task("dot:keep", 10)]))
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        server
+            .report(&board(&[
+                task("dot:overflow-a", 20),
+                task("dot:overflow-b", 20)
+            ]))
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let mut combined = legacy.clone();
+    combined.push(task("dot:keep", 10));
+    assert_eq!(current(&server).await, board(&combined));
+
+    legacy.push(task("legacy:full", 5));
+    accepted(&server, &board(&legacy)).await;
+    assert_eq!(current(&server).await, board(&legacy));
+    legacy.pop();
+    accepted(&server, &board(&legacy)).await;
+    assert_eq!(current(&server).await, board(&combined));
+}
+
+#[test]
+fn startup_rejects_empty_or_reused_reporting_token() {
+    for bad in ["", "short", REPORT_TOKEN] {
+        assert!(
+            !command()
+                .env("PINK_BOARD_TOKEN", REPORT_TOKEN)
+                .env("PINK_BOARD_REPORT_TOKEN", bad)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
 }

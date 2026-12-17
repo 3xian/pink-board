@@ -1,6 +1,14 @@
-use std::{collections::HashSet, fmt, marker::PhantomData, sync::Arc};
+use std::{
+    collections::HashSet,
+    fmt,
+    marker::PhantomData,
+    sync::{Arc, Mutex},
+};
 
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
+
+const DOT_PREFIX: &str = "dot:";
 
 const MAX_TASKS: usize = 256;
 pub const SNAPSHOT_LIMIT: usize = 1024 * 1024;
@@ -127,5 +135,123 @@ impl Snapshot {
 
     pub fn encode(&self) -> serde_json::Result<Arc<str>> {
         Ok(serde_json::to_string(self)?.into())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Source {
+    Legacy,
+    Dot,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReplaceError {
+    Scope,
+    Capacity,
+    Encode,
+}
+
+#[derive(Default)]
+struct LatestSources {
+    legacy: Snapshot,
+    dot: Snapshot,
+}
+
+#[derive(Serialize)]
+struct VisibleSnapshot<'a> {
+    tasks: Vec<&'a JsonObject<Task>>,
+}
+
+fn combined(legacy: &Snapshot, dot: &Snapshot) -> serde_json::Result<Option<Arc<str>>> {
+    let tasks = legacy.tasks.iter().chain(&dot.tasks).collect::<Vec<_>>();
+    if tasks.len() > MAX_TASKS {
+        return Ok(None);
+    }
+    let json = serde_json::to_string(&VisibleSnapshot { tasks })?;
+    Ok((json.len() <= SNAPSHOT_LIMIT).then(|| Arc::from(json)))
+}
+
+/// Store one latest list per source. Serialize commit and broadcast together,
+/// so a concurrent replacement cannot publish a stale merge.
+pub struct Board {
+    scoped: bool,
+    sources: Mutex<LatestSources>,
+    latest: watch::Sender<Arc<str>>,
+}
+
+impl Board {
+    pub fn new(scoped: bool) -> serde_json::Result<Self> {
+        Ok(Self {
+            scoped,
+            sources: Mutex::new(LatestSources::default()),
+            latest: watch::Sender::new(Snapshot::default().encode()?),
+        })
+    }
+
+    pub fn snapshot(&self) -> Arc<str> {
+        self.latest.borrow().clone()
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<Arc<str>> {
+        self.latest.subscribe()
+    }
+
+    fn publish(&self, json: Arc<str>) {
+        self.latest.send_if_modified(|current| {
+            if *current == json {
+                return false;
+            }
+            *current = json;
+            true
+        });
+    }
+
+    pub fn replace(
+        &self,
+        snapshot: Snapshot,
+        source: Source,
+    ) -> Result<Option<Arc<str>>, ReplaceError> {
+        if self.scoped
+            && snapshot.tasks.iter().any(|t| {
+                let id = &t.0.id;
+                match source {
+                    Source::Legacy => id.starts_with(DOT_PREFIX),
+                    Source::Dot => !id
+                        .strip_prefix(DOT_PREFIX)
+                        .is_some_and(|suffix| !suffix.is_empty()),
+                }
+            })
+        {
+            return Err(ReplaceError::Scope);
+        }
+
+        match source {
+            Source::Legacy => {
+                let json = snapshot.encode().map_err(|_| ReplaceError::Encode)?;
+                if !self.scoped {
+                    self.publish(json.clone());
+                    return Ok(Some(json));
+                }
+                let mut state = self.sources.lock().unwrap();
+                let visible = combined(&snapshot, &state.dot)
+                    .map_err(|_| ReplaceError::Encode)?
+                    .unwrap_or_else(|| json.clone());
+                state.legacy = snapshot;
+                self.publish(visible);
+                Ok(Some(json))
+            }
+            Source::Dot => {
+                if !self.scoped {
+                    return Err(ReplaceError::Scope);
+                }
+                let mut state = self.sources.lock().unwrap();
+                let visible = combined(&state.legacy, &snapshot)
+                    .map_err(|_| ReplaceError::Encode)?
+                    .ok_or(ReplaceError::Capacity)?;
+                state.dot = snapshot;
+                self.publish(visible);
+                Ok(None)
+            }
+        }
     }
 }
