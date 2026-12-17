@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>PinkBoard</string>
+<key>CFBundleDisplayName</key><string>PinkBoard</string>
+<key>CFBundleIdentifier</key><string>app.pinkboard.desktop</string>
+<key>CFBundleExecutable</key><string>PinkBoard</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleIconFile</key><string>PinkBoard.icns</string>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>CFBundleVersion</key><string>4</string>
+<key>CFBundleShortVersionString</key><string>1.0.3</string>
+<key>LSMinimumSystemVersion</key><string>12.0</string>
+<key>NSAppTransportSecurity</key>
+<dict>
+    <key>NSExceptionDomains</key>
+    <dict>
+        <key>localhost</key>
+        <dict><key>NSExceptionAllowsInsecureHTTPLoads</key><true/></dict>
+        <key>127.0.0.0/8</key>
+        <dict><key>NSExceptionAllowsInsecureHTTPLoads</key><true/></dict>
+        <key>::1</key>
+        <dict><key>NSExceptionAllowsInsecureHTTPLoads</key><true/></dict>
+    </dict>
+</dict>
+<key>NSHighResolutionCapable</key><true/>
+<key>LSUIElement</key><true/>
+</dict></plist>

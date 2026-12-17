@@ -11,9 +11,13 @@ Windows and follows the same board on Android.
 
 **[Downloads](https://github.com/3xian/pink-board/releases/latest)**
 &nbsp;|&nbsp; **[Agent Reporting API](docs/agent-api.md)**
+&nbsp;|&nbsp; **[macOS build guide](macos/README.md)**
 &nbsp;|&nbsp; **[Android build guide](android/README.md)**
 
-<img src="assets/pinkboard-desktop.png" width="336" height="274" alt="PinkBoard on macOS, showing two sample tasks in progress and one completed.">
+The macOS client uses SwiftUI and AppKit. To build it locally, run
+`./package.sh`.
+
+<img src="assets/pinkboard-desktop.png" width="336" alt="The SwiftUI macOS board with two sample tasks in progress and a checkmark on the completed task.">
 
 ## Get running
 
