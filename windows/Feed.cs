@@ -73,6 +73,7 @@ namespace PinkBoard {
     public bool completed { get; set; }
     public string model { get; set; }
     public string thinking_level { get; set; }
+    public string current_step { get; set; }
   }
 
   internal sealed class RejectedCredentialsException : Exception {}
@@ -179,10 +180,28 @@ namespace PinkBoard {
           throw new InvalidDataException("Invalid task labels.");
         tasks.Add(new BoardTask {
           id = id, content = content, difficulty = difficulty, progress = (int)progress,
-          completed = (bool)completed, model = model as string, thinking_level = thinking as string
+          completed = (bool)completed, model = model as string, thinking_level = thinking as string,
+          current_step = CurrentStep(Field(fields, "current_step"))
         });
       }
       return tasks;
+    }
+
+    private static string CurrentStep(object raw) {
+      if (raw == null) return null;
+      var value = raw as string;
+      if (value == null) throw new InvalidDataException("Invalid current step.");
+      foreach (char c in value)
+        if (char.IsControl(c) || c == '\u2028' || c == '\u2029')
+          throw new InvalidDataException("Current step must be a single line.");
+      value = value.Trim();
+      int length = 0;
+      for (int i = 0; i < value.Length; i++) {
+        if (++length > 100) throw new InvalidDataException("Current step is too long.");
+        if (char.IsSurrogatePair(value, i)) i++;
+        else if (char.IsSurrogate(value[i])) throw new InvalidDataException("Invalid current step.");
+      }
+      return value.Length == 0 ? null : value;
     }
 
     private static object Field(Dictionary<string, object> fields, string name) {

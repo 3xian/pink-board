@@ -19,12 +19,13 @@ namespace PinkBoard {
         "modern TLS defaults");
       ValidateProfile();
       DecodeSnapshots().GetAwaiter().GetResult();
+      DecodeSteps().GetAwaiter().GetResult();
       Network("200 OK", 2).GetAwaiter().GetResult();
       Network("401 Unauthorized", 0).GetAwaiter().GetResult();
       Network("302 Found", 0).GetAwaiter().GetResult();
       RejectMalformedSnapshots().GetAwaiter().GetResult();
       Network("200 OK", 0, "text/html").GetAwaiter().GetResult();
-      Console.WriteLine("8 Windows client tests passed");
+      Console.WriteLine("9 Windows client tests passed");
     }
 
     private static void ValidateProfile() {
@@ -54,6 +55,22 @@ namespace PinkBoard {
       Check(snapshots[1].Count == 0, "whole-list replacement");
     }
 
+    private static string WithStep(string json) {
+      return Row.Insert(1, "\"current_step\":" + json + ",");
+    }
+
+    private static async Task DecodeSteps() {
+      var unicode = new string('x', 99) + "\U0001F50D";
+      var rows = new[] { Row, WithStep("null"), WithStep("\"   \""), WithStep("\"  Checking API  \""), WithStep("\"" + unicode + "\"") };
+      var snapshots = new List<List<BoardTask>>();
+      foreach (var row in rows)
+        await Feed.Read(new StringReader("event: snapshot\ndata: {\"tasks\":[" + row + "]}\n\n"),
+          snapshots.Add, CancellationToken.None, () => {});
+      Check(snapshots.Count == 5 && snapshots[0][0].current_step == null && snapshots[1][0].current_step == null &&
+        snapshots[2][0].current_step == null && snapshots[3][0].current_step == "Checking API" &&
+        snapshots[4][0].current_step == unicode, "legacy and single-line current steps");
+    }
+
     private static async Task RejectMalformedSnapshots() {
       foreach (string row in new[] {
         Row.Replace("\"progress\":68,", ""),
@@ -61,6 +78,8 @@ namespace PinkBoard {
         Row.Replace("\"progress\":68", "\"progress\":\"68\""),
         Row.Replace("\"completed\":false", "\"completed\":\"false\""),
         Row.Replace("\"model\":\"Astra 6.3\"", "\"model\":1"),
+        WithStep("false"), WithStep("\"a\\nb\""), WithStep("\"a\\u2028b\""),
+        WithStep("\"" + new string('x', 101) + "\""),
         Row + "," + Row
       }) {
         var input = "event: snapshot\ndata: {\"tasks\":[" + row + "]}\n\n";

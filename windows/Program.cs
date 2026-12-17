@@ -46,7 +46,10 @@ namespace PinkBoard {
   internal sealed class BoardWindow : Window {
     private static readonly Brush Shell = Ink(0x191B20), Card = Ink(0x22252C), Line = Ink(0x333741);
     private static readonly Brush TextInk = Ink(0xF0F1F4), Muted = Ink(0xA8AEBB);
-    private static readonly Brush Blue = Ink(0x89A9FF), Green = Ink(0x79CFB0);
+    private static readonly Brush Done = Ink(0x226A53);
+    private readonly TranslateTransform sweep = new TranslateTransform(-1, 0);
+    private readonly LinearGradientBrush active = new LinearGradientBrush(
+      Color.FromRgb(0x34, 0x58, 0xB4), Color.FromRgb(0x34, 0x58, 0xB4), 0);
     private readonly StackPanel cards = new StackPanel();
     private readonly TextBlock footer = Label("", 11, Muted);
     private readonly ScrollViewer scroll;
@@ -107,7 +110,15 @@ namespace PinkBoard {
       Content = new Border { Background = Shell, BorderBrush = Line, BorderThickness = new Thickness(1), Child = layout };
 
       InputBindings.Add(new KeyBinding(new ActionCommand(Settings), Key.OemComma, ModifierKeys.Control));
-      Closed += delegate { attempt++; if (subscription != null) subscription.Cancel(); };
+      active.GradientStops.Add(new GradientStop(Color.FromRgb(0x43, 0x69, 0xC9), 0.5));
+      active.RelativeTransform = sweep;
+      IsVisibleChanged += delegate { SyncFlow(); };
+      SystemParameters.StaticPropertyChanged += MotionChanged;
+      Closed += delegate {
+        SystemParameters.StaticPropertyChanged -= MotionChanged;
+        attempt++;
+        if (subscription != null) subscription.Cancel();
+      };
       Loaded += delegate {
         if (demo) {
           notice = "";
@@ -130,6 +141,15 @@ namespace PinkBoard {
       var png = new PngBitmapEncoder();
       png.Frames.Add(BitmapFrame.Create(bitmap));
       using (var stream = File.Create(output)) png.Save(stream);
+      var edge = Sample();
+      edge[0].progress = 0;
+      edge[0].current_step = new string('W', 100);
+      edge[1].current_step = null;
+      edge[1].progress = 0;
+      Apply(edge);
+      UpdateLayout();
+      if (sweep.HasAnimatedProperties || scroll.ScrollableWidth != 0)
+        throw new InvalidOperationException("Idle bars must fit without animating.");
       var overflow = new List<BoardTask>();
       for (int i = 0; i < 32; i++) overflow.Add(Sample()[0]);
       Apply(overflow);
@@ -137,18 +157,18 @@ namespace PinkBoard {
       if (Height > SystemParameters.WorkArea.Height * 0.81 || scroll.ScrollableHeight <= 0)
         throw new InvalidOperationException("Large board did not cap height and scroll.");
       Apply(new List<BoardTask>());
-      if (cards.Children.Count != 1 || ((TextBlock)cards.Children[0]).Text != "No tasks yet.")
+      if (sweep.HasAnimatedProperties || cards.Children.Count != 1 || ((TextBlock)cards.Children[0]).Text != "No tasks yet.")
         throw new InvalidOperationException("Empty snapshot did not replace the previous rows.");
     }
 
     private static List<BoardTask> Sample() {
       return new List<BoardTask> {
         new BoardTask { id = "sample-1", content = "Validate the release candidate", progress = 68,
-                        difficulty = "hard", model = "Astra 6.3", thinking_level = "High" },
+                        current_step = "Running integration tests", difficulty = "hard", model = "Astra 6.3", thinking_level = "High" },
         new BoardTask { id = "sample-2", content = "Polish the onboarding flow", progress = 35,
-                        difficulty = "medium", model = "Astra 6.3" },
+                        current_step = "Checking keyboard navigation", difficulty = "medium", model = "Astra 6.3" },
         new BoardTask { id = "sample-3", content = "Review API documentation", progress = 100,
-                        completed = true, difficulty = "easy", thinking_level = "High" }
+                        current_step = "Examples verified", completed = true, difficulty = "easy", thinking_level = "High" }
       };
     }
 
@@ -218,6 +238,7 @@ namespace PinkBoard {
 
     private void Render(bool animate = true) {
       cards.Children.Clear();
+      SyncFlow();
       int complete = 0;
       foreach (BoardTask task in tasks) {
         if (task.completed) complete++;
@@ -257,24 +278,51 @@ namespace PinkBoard {
       BeginAnimation(property, effect, HandoffBehavior.SnapshotAndReplace);
     }
 
-    private static Border Row(BoardTask task) {
-      var body = new StackPanel();
-      var headline = new DockPanel();
-      string progress = task.completed ? "Done" : task.progress.ToString(CultureInfo.InvariantCulture) + "%";
-      Brush accent = task.completed ? Green : Blue;
-      var count = Label(progress, 11, accent, FontWeights.SemiBold);
-      count.Margin = new Thickness(10, 1, 0, 0);
-      DockPanel.SetDock(count, Dock.Right);
-      headline.Children.Add(count);
-      headline.Children.Add(Label(task.content, 13, TextInk, FontWeights.Medium));
-      body.Children.Add(headline);
-      var track = new Grid { Height = 3, Margin = new Thickness(0, 8, 0, 6), Background = Line, ClipToBounds = true };
+    private void MotionChanged(object sender, System.ComponentModel.PropertyChangedEventArgs e) {
+      if (e.PropertyName == "ClientAreaAnimation") SyncFlow();
+    }
+
+    private void SyncFlow() {
+      bool animate = IsVisible && SystemParameters.ClientAreaAnimation &&
+        tasks.Exists(t => !t.completed && t.progress > 0);
+      if (animate == sweep.HasAnimatedProperties) return;
+      var motion = animate ? new DoubleAnimation(-1, 1, TimeSpan.FromSeconds(2.6)) {
+        RepeatBehavior = RepeatBehavior.Forever
+      } : null;
+      if (motion != null) Timeline.SetDesiredFrameRate(motion, 30);
+      sweep.BeginAnimation(TranslateTransform.XProperty, motion);
+    }
+
+    private Grid ProgressTrack(BoardTask task) {
+      var track = new Grid { Height = 21, Margin = new Thickness(0, 7, 0, 6), ClipToBounds = true };
+      var radius = new CornerRadius(5);
+      track.Children.Add(new Border { Background = Line, CornerRadius = radius });
       if (task.progress > 0) {
-        track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(task.progress, GridUnitType.Star) });
-        track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(100 - task.progress, GridUnitType.Star) });
-        track.Children.Add(new Border { Background = accent, CornerRadius = new CornerRadius(2) });
+        var fill = new Grid();
+        fill.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(task.progress, GridUnitType.Star) });
+        fill.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(100 - task.progress, GridUnitType.Star) });
+        fill.Children.Add(new Border { Background = task.completed ? Done : active, CornerRadius = radius });
+        track.Children.Add(fill);
       }
-      body.Children.Add(track);
+      var labels = new DockPanel { Margin = new Thickness(8, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+      var percent = Label(task.completed ? "Done" : task.progress.ToString(CultureInfo.InvariantCulture) + "%",
+        11, Brushes.White, FontWeights.SemiBold);
+      percent.Margin = new Thickness(8, 0, 0, 0);
+      DockPanel.SetDock(percent, Dock.Right);
+      labels.Children.Add(percent);
+      var step = Label(task.current_step ?? "", 11, Brushes.White, FontWeights.SemiBold);
+      step.TextWrapping = TextWrapping.NoWrap;
+      step.TextTrimming = TextTrimming.CharacterEllipsis;
+      step.ToolTip = task.current_step;
+      labels.Children.Add(step);
+      track.Children.Add(labels);
+      return track;
+    }
+
+    private Border Row(BoardTask task) {
+      var body = new StackPanel();
+      body.Children.Add(Label(task.content, 13, TextInk, FontWeights.Medium));
+      body.Children.Add(ProgressTrack(task));
       int difficulty = task.difficulty == "hard" ? 3 : task.difficulty == "medium" ? 2 : 1;
       var details = new DockPanel();
       var stars = Label(new string('\u2605', difficulty), 10, Muted);

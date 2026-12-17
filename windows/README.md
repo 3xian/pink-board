@@ -7,6 +7,10 @@ Click its tray icon to show or hide the board; if it is not visible, look
 under the tray's overflow arrow. Closing the board hides it without
 disconnecting. Right-click the tray icon and choose **Quit PinkBoard** to exit.
 
+The progress bar shows the optional current step beside the percentage.
+Hover over a long step for the full text. The moving highlight respects
+Windows animation settings and pauses while the board is hidden.
+
 ## Build and run
 
 On x64 Windows 10 or 11 with .NET Framework 4.8, run from this directory:
