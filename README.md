@@ -5,12 +5,13 @@
 
 # PinkBoard
 
-A small desktop board for live agent progress. See what's running, how far it's
-gone, and what's finished without switching to a terminal. PinkBoard sits in a
-corner of your desktop on macOS or Windows.
+A small live board for AI agents. See what each task is doing right now, how
+far it's gone, and what's finished. PinkBoard sits in a corner on macOS or
+Windows and follows the same board on Android.
 
 **[Download for macOS or Windows](https://github.com/3xian/pink-board/releases/latest)**
 &nbsp;|&nbsp; **[Agent Reporting API](docs/agent-api.md)**
+&nbsp;|&nbsp; **[Android build guide](android/README.md)**
 
 <img src="assets/pinkboard-desktop.png" width="336" height="274" alt="PinkBoard on macOS, showing two sample tasks in progress and one completed.">
 
@@ -31,8 +32,13 @@ enter `http://127.0.0.1:8787` for a server on the same machine, or your own HTTP
 server URL. Enter the board token and choose **Save & Connect**. The app saves
 the token only after connecting, using Keychain on macOS and DPAPI on Windows.
 
+On Android, build and install the APK using the [Android guide](android/README.md).
+Open **Settings**, enter your HTTPS server URL and board token, and choose
+**Save & Connect**. Android protects the saved token with its system Keystore.
+
 **Send a report.** Post a task list using the [Agent Reporting API](docs/agent-api.md).
-Each connected desktop gets the update as it happens. On Windows, click the
+Every connected client receives the update. Set the optional `current_step`
+to show a short phrase in the progress bar, such as “Running tests.” On Windows, click the
 notification-area icon to show or hide the board; close the app from its tray menu.
 See the [Windows guide](windows/README.md) for source builds and demo mode.
 
@@ -40,7 +46,7 @@ See the [Windows guide](windows/README.md) for source builds and demo mode.
 
 A standard report replaces the whole task list. If you enable the optional scoped
 reporting endpoint, its separate write-only token can replace only its own task
-list; standard reports keep updating their own list. Every desktop sees the
+list; standard reports keep updating their own list. Every client sees the
 combined board. The server stores only the latest lists in memory. A restart
 clears them.
 
@@ -56,6 +62,7 @@ flowchart LR
     S -->|"HTTPS POST /v1/report<br/>Write-only token"| P["Linux PinkBoard server<br/>Latest lists in RAM"]
     P -->|"SSE"| M["macOS"]
     P -->|"SSE"| W["Windows"]
+    P -->|"SSE"| D["Android"]
 ```
 
 1. **Enable scoped reports.** On your Linux server, set a separate
@@ -66,7 +73,7 @@ flowchart LR
    Store only the write-only report token as a server-side Site secret. Forward
    complete `dot:` task snapshots over HTTPS to `POST /v1/report`.
 3. **Connect and test.** Privately publish the Site, connect its plugin to the
-   reporting agent, and send a synthetic report. The desktop apps keep using
+   reporting agent, and send a synthetic report. All clients keep using
    the standard board token and receive updates through server-sent events.
 
 ## Host on Linux
