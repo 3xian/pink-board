@@ -1,0 +1,57 @@
+name: Verify release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Test and package for Apple silicon
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          (cd desktop && cargo test --locked --release && ./package.sh --release)
+          app=desktop/target/release/PinkBoard.app
+          plutil -lint "$app/Contents/Info.plist"
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -Fxq "version = \"$version\"" desktop/Cargo.toml
+          test "$(lipo -archs "$app/Contents/MacOS/Pink Board")" = arm64
+          codesign --verify --strict "$app"
+          mkdir -p release-macos
+          zip="PinkBoard-$version-macos-arm64.zip"
+          ditto -c -k --keepParent "$app" "release-macos/$zip"
+          (cd release-macos && shasum -a 256 "$zip" > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
+          printf '%s\n' "$GITHUB_SHA" > release-macos/SOURCE_COMMIT.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: pinkboard-macos-arm64
+          path: release-macos/
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify the Linux server
+        shell: bash
+        run: |
+          rustup toolchain install 1.89.0 --profile minimal
+          cargo +1.89.0 test --locked --manifest-path server/Cargo.toml

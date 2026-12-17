@@ -1,0 +1,379 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+
+namespace PinkBoard {
+  internal static class Program {
+    [STAThread]
+    private static int Main(string[] args) {
+      bool demo = args.Length == 1 && args[0] == "--demo";
+      bool smoke = args.Length == 2 && args[0] == "--ui-smoke";
+      if (args.Length != 0 && !demo && !smoke) return 2;
+      var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+      var window = new BoardWindow(demo || smoke, smoke);
+      using (var tray = new TrayHost(app, window, !smoke)) {
+        bool checkedWindow = false;
+        if (smoke) window.ContentRendered += delegate {
+          if (checkedWindow) return;
+          checkedWindow = true;
+          try {
+            window.Smoke(args[1]);
+            tray.VerifyVisibilityLifecycle();
+            tray.Quit();
+          } catch (Exception e) {
+            File.WriteAllText(args[1] + ".error", e.ToString());
+            tray.Quit(1);
+          }
+        };
+        return app.Run(window);
+      }
+    }
+  }
+
+  internal sealed class BoardWindow : Window {
+    private static readonly Brush Shell = Ink(0x191B20), Card = Ink(0x22252C), Line = Ink(0x333741);
+    private static readonly Brush TextInk = Ink(0xF0F1F4), Muted = Ink(0xA8AEBB);
+    private static readonly Brush Blue = Ink(0x89A9FF), Green = Ink(0x79CFB0);
+    private readonly StackPanel cards = new StackPanel();
+    private readonly TextBlock footer = Label("", 11, Muted);
+    private readonly ScrollViewer scroll;
+    private readonly bool demo;
+    private readonly bool smoke;
+    private CancellationTokenSource subscription;
+    private Profile savedProfile;
+    private List<BoardTask> tasks = new List<BoardTask>();
+    private bool hasSnapshot;
+    private string notice = "Connect a server in Settings.";
+    private int attempt;
+
+    public BoardWindow(bool demoMode, bool smokeMode) {
+      demo = demoMode;
+      smoke = smokeMode;
+      Title = "PinkBoard";
+      Width = 344;
+      Height = 150;
+      WindowStyle = WindowStyle.None;
+      WindowStartupLocation = WindowStartupLocation.Manual;
+      ResizeMode = ResizeMode.NoResize;
+      Background = Shell;
+      Foreground = TextInk;
+      FontFamily = new FontFamily("Segoe UI");
+      Topmost = !smokeMode;
+      ShowActivated = !smokeMode;
+      ShowInTaskbar = false;
+      UseLayoutRounding = true;
+      Anchor(Height, false);
+
+      var layout = new DockPanel();
+      var header = new DockPanel { Height = 38, LastChildFill = true, Margin = new Thickness(10, 0, 8, 0) };
+      DockPanel.SetDock(header, Dock.Top);
+      header.Children.Add(IconButton("\uE8BB", "Hide", delegate { Close(); }));
+      header.Children.Add(IconButton("\uE713", "Settings", delegate { Settings(); }));
+      var identity = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+      var mark = new System.Windows.Shapes.Path {
+        Width = 21, Height = 16, Stretch = Stretch.Uniform, Stroke = Muted, StrokeThickness = 2.2,
+        StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round,
+        Data = Geometry.Parse("M 1,7 L 5,11 L 14,2 M 8,9 L 12,13 L 21,4")
+      };
+      identity.Children.Add(mark);
+      var brand = Label("PinkBoard", 13, TextInk, FontWeights.SemiBold);
+      brand.Margin = new Thickness(8, 0, 0, 0);
+      identity.Children.Add(brand);
+      header.Children.Add(identity);
+      layout.Children.Add(header);
+
+      var baseLine = new Border { BorderBrush = Line, BorderThickness = new Thickness(0, 1, 0, 0),
+        Padding = new Thickness(12, 7, 12, 8), Child = footer };
+      DockPanel.SetDock(baseLine, Dock.Bottom);
+      layout.Children.Add(baseLine);
+      scroll = new ScrollViewer {
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        Margin = new Thickness(8, 0, 8, 0), Content = cards, Focusable = false
+      };
+      layout.Children.Add(scroll);
+      Content = new Border { Background = Shell, BorderBrush = Line, BorderThickness = new Thickness(1), Child = layout };
+
+      InputBindings.Add(new KeyBinding(new ActionCommand(Settings), Key.OemComma, ModifierKeys.Control));
+      Closed += delegate { attempt++; if (subscription != null) subscription.Cancel(); };
+      Loaded += delegate {
+        if (demo) {
+          notice = "";
+          Apply(Sample());
+          return;
+        }
+        savedProfile = ProfileStore.Load();
+        if (savedProfile != null) Connect(savedProfile, false);
+        else Render(false);
+      };
+    }
+
+    internal void Smoke(string output) {
+      if (cards.Children.Count != 3 || !footer.Text.Contains("1 of 3 complete"))
+        throw new InvalidOperationException("Demo data failed to reach the native view.");
+      UpdateLayout();
+      var bitmap = new RenderTargetBitmap((int)Math.Ceiling(Width), (int)Math.Ceiling(Height),
+        96, 96, PixelFormats.Pbgra32);
+      bitmap.Render((Visual)Content);
+      var png = new PngBitmapEncoder();
+      png.Frames.Add(BitmapFrame.Create(bitmap));
+      using (var stream = File.Create(output)) png.Save(stream);
+      var overflow = new List<BoardTask>();
+      for (int i = 0; i < 32; i++) overflow.Add(Sample()[0]);
+      Apply(overflow);
+      UpdateLayout();
+      if (Height > SystemParameters.WorkArea.Height * 0.81 || scroll.ScrollableHeight <= 0)
+        throw new InvalidOperationException("Large board did not cap height and scroll.");
+      Apply(new List<BoardTask>());
+      if (cards.Children.Count != 1 || ((TextBlock)cards.Children[0]).Text != "No tasks yet.")
+        throw new InvalidOperationException("Empty snapshot did not replace the previous rows.");
+    }
+
+    private static List<BoardTask> Sample() {
+      return new List<BoardTask> {
+        new BoardTask { id = "sample-1", content = "Validate the release candidate", progress = 68,
+                        difficulty = "hard", model = "Astra 6.3", thinking_level = "High" },
+        new BoardTask { id = "sample-2", content = "Polish the onboarding flow", progress = 35,
+                        difficulty = "medium", model = "Astra 6.3" },
+        new BoardTask { id = "sample-3", content = "Review API documentation", progress = 100,
+                        completed = true, difficulty = "easy", thinking_level = "High" }
+      };
+    }
+
+    private async void Connect(Profile profile, bool save) {
+      int generation = ++attempt;
+      if (subscription != null) subscription.Cancel();
+      subscription = new CancellationTokenSource();
+      CancellationTokenSource current = subscription;
+      CancellationToken cancel = current.Token;
+      tasks.Clear();
+      hasSnapshot = false;
+      notice = "Connecting…";
+      Topmost = profile.OnTop;
+      Render();
+      int delay = 1;
+      while (!cancel.IsCancellationRequested && generation == attempt) {
+        bool invalid = false;
+        try {
+          await Task.Run(() => Feed.Listen(profile, state => Dispatcher.Invoke(() => {
+            if (generation != attempt || cancel.IsCancellationRequested) return;
+            delay = 1;
+            notice = "";
+            if (save) {
+              try {
+                ProfileStore.Save(profile);
+                savedProfile = profile;
+              } catch (IOException) { notice = "Connected. Settings could not be saved."; }
+                catch (UnauthorizedAccessException) { notice = "Connected. Settings could not be saved."; }
+                catch (System.Security.Cryptography.CryptographicException) { notice = "Connected. Settings could not be saved."; }
+              save = false;
+            }
+            Apply(state);
+          }), cancel), cancel);
+        } catch (RejectedCredentialsException) {
+          if (generation == attempt) {
+            tasks.Clear();
+            hasSnapshot = false;
+            notice = "Token rejected. Open Settings to reconnect.";
+            Render();
+          }
+          current.Dispose();
+          if (subscription == current) subscription = null;
+          return;
+        } catch (OperationCanceledException) { }
+          catch (HttpRequestException) { }
+          catch (InvalidDataException) { invalid = true; }
+          catch (IOException) { }
+          catch (ObjectDisposedException) { }
+          catch (InvalidOperationException) { invalid = true; }
+          catch (ArgumentException) { invalid = true; }
+        if (generation != attempt || cancel.IsCancellationRequested) break;
+        notice = invalid ? "Invalid feed. Retrying…" : "Disconnected. Retrying…";
+        Render();
+        try { await Task.Delay(TimeSpan.FromSeconds(delay), cancel); }
+        catch (OperationCanceledException) { break; }
+        delay = Math.Min(delay * 2, 30);
+      }
+      current.Dispose();
+      if (subscription == current) subscription = null;
+    }
+
+    private void Apply(List<BoardTask> state) {
+      tasks = state;
+      hasSnapshot = true;
+      Render();
+    }
+
+    private void Render(bool animate = true) {
+      cards.Children.Clear();
+      int complete = 0;
+      foreach (BoardTask task in tasks) {
+        if (task.completed) complete++;
+        cards.Children.Add(Row(task));
+      }
+      if (cards.Children.Count == 0) {
+        var empty = Label(hasSnapshot ? "No tasks yet." : "No connection.", 13, Muted);
+        empty.Margin = new Thickness(10, 15, 10, 15);
+        cards.Children.Add(empty);
+      }
+      footer.Text = notice == "" ? complete + " of " + tasks.Count + " complete" : notice;
+      cards.Measure(new Size(Width - 20 - SystemParameters.VerticalScrollBarWidth, double.PositiveInfinity));
+      Anchor(Math.Min(cards.DesiredSize.Height + 77, SystemParameters.WorkArea.Height * 0.8), animate);
+    }
+
+    private void Anchor(double desired, bool animate) {
+      Rect area = SystemParameters.WorkArea;
+      const double offset = 15;
+      Left = area.Right - Width - offset;
+      double end = area.Bottom - desired - offset;
+      bool effect = animate && !smoke && SystemParameters.ClientAreaAnimation && IsLoaded;
+      double priorHeight = Height;
+      double priorTop = Top;
+      BeginAnimation(HeightProperty, null);
+      BeginAnimation(TopProperty, null);
+      Height = desired;
+      Top = end;
+      if (!effect || Math.Abs(priorHeight - desired) < 1) return;
+      Animate(HeightProperty, priorHeight, desired);
+      Animate(TopProperty, priorTop, end);
+    }
+
+    private void Animate(DependencyProperty property, double from, double to) {
+      var effect = new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(220)) {
+        EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop
+      };
+      BeginAnimation(property, effect, HandoffBehavior.SnapshotAndReplace);
+    }
+
+    private static Border Row(BoardTask task) {
+      var body = new StackPanel();
+      var headline = new DockPanel();
+      string progress = task.completed ? "Done" : task.progress.ToString(CultureInfo.InvariantCulture) + "%";
+      Brush accent = task.completed ? Green : Blue;
+      var count = Label(progress, 11, accent, FontWeights.SemiBold);
+      count.Margin = new Thickness(10, 1, 0, 0);
+      DockPanel.SetDock(count, Dock.Right);
+      headline.Children.Add(count);
+      headline.Children.Add(Label(task.content, 13, TextInk, FontWeights.Medium));
+      body.Children.Add(headline);
+      var track = new Grid { Height = 3, Margin = new Thickness(0, 8, 0, 6), Background = Line, ClipToBounds = true };
+      if (task.progress > 0) {
+        track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(task.progress, GridUnitType.Star) });
+        track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(100 - task.progress, GridUnitType.Star) });
+        track.Children.Add(new Border { Background = accent, CornerRadius = new CornerRadius(2) });
+      }
+      body.Children.Add(track);
+      int difficulty = task.difficulty == "hard" ? 3 : task.difficulty == "medium" ? 2 : 1;
+      var details = new DockPanel();
+      var stars = Label(new string('\u2605', difficulty), 10, Muted);
+      stars.Margin = new Thickness(0, 0, 9, 0);
+      AutomationProperties.SetName(stars, "Difficulty " + difficulty + " out of 3");
+      DockPanel.SetDock(stars, Dock.Left);
+      details.Children.Add(stars);
+      var meta = new List<string>();
+      if (!string.IsNullOrWhiteSpace(task.model)) meta.Add(task.model);
+      if (!string.IsNullOrWhiteSpace(task.thinking_level)) meta.Add(task.thinking_level);
+      details.Children.Add(Label(string.Join(" / ", meta), 11, Muted));
+      body.Children.Add(details);
+      return new Border { Background = Card, BorderBrush = Line, BorderThickness = new Thickness(1),
+        CornerRadius = new CornerRadius(9), Padding = new Thickness(10, 8, 10, 7),
+        Margin = new Thickness(0, 0, 0, 5), Child = body };
+    }
+
+    private void Settings() {
+      var state = savedProfile;
+      var address = new TextBox { Background = Card, Foreground = TextInk, BorderBrush = Line, Text = state == null ? "http://127.0.0.1:8787" : state.Origin };
+      var token = new PasswordBox { Background = Card, Foreground = TextInk, BorderBrush = Line, Password = state == null ? "" : state.Token };
+      var top = new CheckBox { Content = "Always on Top", Foreground = TextInk, IsChecked = Topmost, Margin = new Thickness(0, 12, 0, 0) };
+      var warning = Label("", 12, Muted);
+      var fields = new StackPanel { Margin = new Thickness(15) };
+      var connect = new Button { Content = "Save & Connect", Padding = new Thickness(10, 5, 10, 5),
+        Margin = new Thickness(0, 12, 0, 0), IsDefault = true };
+      var dialog = new Window { Title = "PinkBoard Settings", Owner = this, Width = 350, Background = Shell, Foreground = TextInk,
+        SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
+        WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false, Topmost = Topmost, Content = fields };
+      fields.Children.Add(Field("_Server URL", address));
+      fields.Children.Add(Field("_Token", token));
+      fields.Children.Add(top);
+      fields.Children.Add(warning);
+      fields.Children.Add(connect);
+      Profile next = null;
+      connect.Click += delegate {
+        try {
+          next = new Profile(address.Text, token.Password, top.IsChecked == true);
+          if (state != null && next.Token == state.Token && next.Origin != state.Origin)
+            throw new ArgumentException("Re-enter a different token for a different server.");
+          dialog.DialogResult = true;
+        } catch (ArgumentException e) { warning.Text = e.Message; }
+      };
+      address.TextChanged += delegate {
+        if (state != null && !string.Equals(address.Text.Trim().TrimEnd('/'), state.Origin, StringComparison.OrdinalIgnoreCase)
+            && token.Password == state.Token) token.Clear();
+      };
+      if (dialog.ShowDialog() == true && !demo) Connect(next, true);
+    }
+
+    private static FrameworkElement Field(string name, Control input) {
+      var panel = new StackPanel { Margin = new Thickness(0, 0, 0, 6) };
+      panel.Children.Add(new Label { Content = name, Target = input, Foreground = TextInk, Padding = new Thickness(0, 0, 0, 2) });
+      input.Padding = new Thickness(5);
+      panel.Children.Add(input);
+      return panel;
+    }
+
+    private static Button IconButton(string glyph, string title, RoutedEventHandler click) {
+      var border = new FrameworkElementFactory(typeof(Border));
+      border.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
+      border.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
+      var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
+      presenter.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+      presenter.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+      border.AppendChild(presenter);
+      var template = new ControlTemplate(typeof(Button)) { VisualTree = border };
+      var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+      hover.Setters.Add(new Setter(Control.BackgroundProperty, Card));
+      template.Triggers.Add(hover);
+      var focus = new Trigger { Property = UIElement.IsKeyboardFocusedProperty, Value = true };
+      focus.Setters.Add(new Setter(Control.BackgroundProperty, Line));
+      template.Triggers.Add(focus);
+      var button = new Button { Content = glyph, FontFamily = new FontFamily("Segoe MDL2 Assets"),
+        FontSize = 12, Height = 25, Width = 26, Foreground = Muted, Background = Brushes.Transparent,
+        ToolTip = title, Template = template };
+      AutomationProperties.SetName(button, title);
+      button.Click += click;
+      DockPanel.SetDock(button, Dock.Right);
+      return button;
+    }
+
+    private static TextBlock Label(string text, double size, Brush brush, FontWeight? weight = null) {
+      return new TextBlock { Text = text, Foreground = brush, FontSize = size,
+        FontWeight = weight ?? FontWeights.Normal, TextWrapping = TextWrapping.Wrap };
+    }
+
+    private static Brush Ink(int rgb) {
+      var brush = new SolidColorBrush(Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
+      brush.Freeze();
+      return brush;
+    }
+
+    private sealed class ActionCommand : ICommand {
+      private readonly Action run;
+      public ActionCommand(Action action) { run = action; }
+      public bool CanExecute(object arg) { return true; }
+      public void Execute(object arg) { run(); }
+      public event EventHandler CanExecuteChanged { add { } remove { } }
+    }
+  }
+}
