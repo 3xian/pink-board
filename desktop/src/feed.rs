@@ -23,6 +23,23 @@ pub struct Task {
     pub completed: bool,
     pub model: Option<String>,
     pub thinking_level: Option<String>,
+    #[serde(default, deserialize_with = "current_step")]
+    pub current_step: Option<String>,
+}
+
+fn current_step<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<String>, D::Error> {
+    let Some(raw) = Option::<String>::deserialize(decoder)? else {
+        return Ok(None);
+    };
+    let step = raw.trim();
+    if raw
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        || step.chars().count() > 100
+    {
+        return Err(serde::de::Error::custom("Invalid current step"));
+    }
+    Ok((!step.is_empty()).then(|| step.to_owned()))
 }
 
 #[derive(Deserialize, Default)]
@@ -315,6 +332,57 @@ mod tests {
             assert_eq!(task.model.as_deref(), model);
             assert_eq!(task.thinking_level.as_deref(), thinking_level);
             assert!(matches!(task.difficulty, Difficulty::Hard));
+        }
+    }
+
+    #[test]
+    fn step_is_optional_single_line_and_can_change_without_progress() {
+        let task = serde_json::json!({
+            "id":"a","content":"Review","difficulty":"hard","progress":8,"completed":false
+        });
+        let frame = |step: serde_json::Value| {
+            let mut row = task.clone();
+            row["current_step"] = step;
+            format!(
+                "event: snapshot\ndata: {}\n\n",
+                serde_json::json!({"tasks":[task,row]})
+            )
+        };
+        let mut decoder = Decoder::default();
+        let mut board = Snapshot::default();
+        let limit = "\u{1f680}".repeat(100);
+        for (step, expected) in [
+            (
+                serde_json::json!(" Checking tests "),
+                Some("Checking tests"),
+            ),
+            (serde_json::json!(limit), Some(limit.as_str())),
+            (serde_json::json!("  "), None),
+            (serde_json::Value::Null, None),
+        ] {
+            decoder
+                .push(frame(step).as_bytes(), |next| board = next)
+                .unwrap();
+            assert!(board.tasks[0].current_step.is_none());
+            assert_eq!(board.tasks[1].current_step.as_deref(), expected);
+        }
+        for invalid in serde_json::json!([
+            "a\nb",
+            "a\u{2028}b",
+            "a\u{2029}b",
+            "a\t",
+            "a".repeat(101),
+            7
+        ])
+        .as_array()
+        .unwrap()
+        {
+            assert_eq!(
+                Decoder::default().push(frame(invalid.clone()).as_bytes(), |_| panic!(
+                    "Invalid frame published"
+                )),
+                Err(Status::InvalidFeed)
+            );
         }
     }
 

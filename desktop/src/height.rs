@@ -119,7 +119,7 @@ impl Height {
     }
 }
 
-fn prefers_reduced_motion(gpui: bool) -> bool {
+pub(crate) fn prefers_reduced_motion(gpui: bool) -> bool {
     #[cfg(feature = "visual-test")]
     if let Ok(value) = std::env::var("PINK_BOARD_TEST_REDUCE_MOTION") {
         return value == "1";

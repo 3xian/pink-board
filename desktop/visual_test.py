@@ -203,18 +203,19 @@ def main():
         address = server.stderr.readline().strip().split()[-1]
         assert address.startswith("127.0.0.1:")
         url = "http://" + address
-        env.update(PINK_BOARD_URL=url, PINK_BOARD_TEST_FRAMES="1")
+        # Compare the two clients pixel-for-pixel without sampling different glint phases.
+        env.update(PINK_BOARD_URL=url, PINK_BOARD_TEST_FRAMES="1", PINK_BOARD_TEST_REDUCE_MOTION="1")
         for _ in range(2):
             clients.append(subprocess.Popen([CLIENT], cwd=folder, env=env))
         empty = previous = wait_for_frames(folder, clients, "Live-0")
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         tasks = [
             dict(id="t1", content="Review API changes", difficulty="medium", progress=100, completed=True,
-                 model="Astra 6.3", thinking_level="High"),
+                 model="Astra 6.3", thinking_level="High", current_step="Verified response schema"),
             dict(id="t2", content="Run integration tests", difficulty="hard", progress=42, completed=False,
-                 model="Astra 6.3"),
+                 model="Astra 6.3", current_step="Checking reconnects"),
             dict(id="t3", content="Package the desktop app", difficulty="easy", progress=76, completed=False,
-                 thinking_level="Medium"),
+                 thinking_level="Medium", current_step="Signing the app"),
         ]
 
         def replace(count, snapshot=None):
@@ -232,6 +233,10 @@ def main():
             assert current != previous, "No visual update"
             assert frames.setdefault(count, current) == current, "Replacement changed the same board"
             previous = current
+        no_steps = [{k: v for k, v in task.items() if k != "current_step"} for task in tasks]
+        assert replace(3, no_steps) != previous, "Step changes did not update the progress bars"
+        long_step = dict(tasks[1], current_step="W" * 100)
+        assert replace(3, [tasks[0], long_step, tasks[2]]) != previous
         legacy = [{k: v for k, v in task.items() if k not in ("model", "thinking_level")} for task in tasks]
         assert replace(3, legacy) != previous, "Optional metadata did not change the native frames"
         long_metadata = dict(tasks[0], model="ModelX" * 10, thinking_level="Extra-long effort level")

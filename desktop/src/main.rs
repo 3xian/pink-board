@@ -10,10 +10,10 @@ use std::sync::Arc;
 
 use feed::{Board, Difficulty, Status, Task};
 use gpui::{
-    AccessibleAction, App, Bounds, Context, FocusHandle, FontWeight, KeyBinding, KeyDownEvent,
-    MouseButton, RenderImage, Role, ScrollHandle, SharedString, Toggled, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, actions, div, img, point,
-    prelude::*, px, relative, rgb, size,
+    AccessibleAction, Animation, AnimationExt, App, Bounds, Context, FocusHandle, FontWeight,
+    KeyBinding, KeyDownEvent, MouseButton, RenderImage, Role, ScrollHandle, SharedString, Toggled,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, actions, div, img,
+    linear_color_stop, linear_gradient, point, prelude::*, px, relative, rgb, size,
 };
 use gpui_platform::application;
 
@@ -41,9 +41,10 @@ const WASH: u32 = 0x2a2a2a;
 const RULE: u32 = 0x333333;
 const FRAME: u32 = 0x4b4b4b;
 const MASTHEAD: u32 = 0x161616;
-const TRACK: u32 = 0x3f3f3f;
-const PROGRESS: u32 = 0x92a4ff;
-const COMPLETE: u32 = 0x7cd9b6;
+const TRACK: u32 = 0x333741;
+const PROGRESS: u32 = 0x3458b4;
+const GLINT: u32 = 0x4369c9;
+const COMPLETE: u32 = 0x226a53;
 const MONO: &str = "Menlo";
 
 fn main() {
@@ -152,6 +153,9 @@ impl Panel {
             panel.board.status = status;
             panel.show_settings(window, cx);
         }
+        window
+            .observe_window_visibility(|_, window, _| window.refresh())
+            .detach();
         cx.observe_window_bounds(window, |panel, window, cx| panel.height.update(window, cx))
             .detach();
         panel
@@ -552,34 +556,60 @@ impl Render for Panel {
             .when(self.form.is_none() && !tasks.is_empty(), |root| {
                 let (height, scroll, count) =
                     (self.height.clone(), self.scroll.clone(), tasks.len());
-                root.child(
-                    div()
-                        .on_children_prepainted(move |_, window, cx| {
-                            if let (Some(first), Some(last)) =
-                                (scroll.bounds_for_item(0), scroll.bounds_for_item(count - 1))
-                            {
-                                let chrome = height::HEADER + height::FOOTER + 2.;
-                                height.request(
-                                    f64::from(
-                                        (chrome + (last.bottom() - first.top()).as_f32())
-                                            .max(height::EMPTY),
-                                    ),
-                                    window,
-                                    cx,
-                                );
-                            }
-                        })
-                        .id("tasks")
-                        .role(Role::List)
-                        .aria_label("Tasks")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll)
-                        .px(px(17.))
-                        .children(tasks.iter().enumerate().map(task_row)),
-                )
-                .child(
+                let list = div()
+                    .on_children_prepainted(move |_, window, cx| {
+                        if let (Some(first), Some(last)) =
+                            (scroll.bounds_for_item(0), scroll.bounds_for_item(count - 1))
+                        {
+                            let chrome = height::HEADER + height::FOOTER + 2.;
+                            height.request(
+                                f64::from(
+                                    (chrome + (last.bottom() - first.top()).as_f32())
+                                        .max(height::EMPTY),
+                                ),
+                                window,
+                                cx,
+                            );
+                        }
+                    })
+                    .id("tasks")
+                    .role(Role::List)
+                    .aria_label("Tasks")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .px(px(17.));
+                // Use a single throttled clock for the whole board, including off-focus windows.
+                let moving = status == Status::Live
+                    && window.is_visible()
+                    && tasks
+                        .iter()
+                        .any(|task| !task.completed && task.progress > 0)
+                    && !height::prefers_reduced_motion(cx.reduce_motion());
+                let list = if moving {
+                    let snapshot = self.board.snapshot.clone();
+                    list.with_animation(
+                        "progress-flow",
+                        Animation::new(std::time::Duration::from_millis(2600))
+                            .repeat_synced()
+                            .with_max_fps(24.),
+                        move |list, phase| {
+                            list.children(
+                                snapshot
+                                    .tasks
+                                    .iter()
+                                    .enumerate()
+                                    .map(|row| task_row(row, Some(phase))),
+                            )
+                        },
+                    )
+                    .into_any_element()
+                } else {
+                    list.children(tasks.iter().enumerate().map(|row| task_row(row, None)))
+                        .into_any_element()
+                };
+                root.child(list).child(
                     div()
                         .flex()
                         .items_center()
@@ -731,9 +761,9 @@ fn header(
         )
 }
 
-struct ExecutionTooltip(SharedString);
+struct LabelTooltip(SharedString);
 
-impl Render for ExecutionTooltip {
+impl Render for LabelTooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
             .w(px(238.))
@@ -766,7 +796,7 @@ fn execution_label(task: &Task) -> Option<impl IntoElement + use<>> {
             .id("execution")
             .role(Role::Label)
             .aria_label(summary.clone())
-            .tooltip(move |_, cx| cx.new(|_| ExecutionTooltip(summary.clone())).into())
+            .tooltip(move |_, cx| cx.new(|_| LabelTooltip(summary.clone())).into())
             .flex()
             .items_center()
             .min_w_0()
@@ -796,18 +826,12 @@ fn execution_label(task: &Task) -> Option<impl IntoElement + use<>> {
     )
 }
 
-fn task_row((index, task): (usize, &Task)) -> impl IntoElement {
+fn task_row((index, task): (usize, &Task), phase: Option<f32>) -> impl IntoElement + use<> {
     let (difficulty, stars) = match task.difficulty {
         Difficulty::Easy => ("Easy", "★"),
         Difficulty::Medium => ("Medium", "★★"),
         Difficulty::Hard => ("Hard", "★★★"),
     };
-    let progress = if task.completed {
-        "✓ DONE".to_string()
-    } else {
-        format!("{}%", task.progress)
-    };
-    let accent = if task.completed { COMPLETE } else { PROGRESS };
     div()
         .id(task.id.clone())
         .role(Role::ListItem)
@@ -835,27 +859,10 @@ fn task_row((index, task): (usize, &Task)) -> impl IntoElement {
                 .gap(px(4.))
                 .child(
                     div()
-                        .flex()
-                        .items_start()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_size(px(13.))
-                                .line_height(px(17.))
-                                .child(task.content.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .font_family(MONO)
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(accent))
-                                .text_size(px(11.))
-                                .child(progress),
-                        ),
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(13.))
+                        .line_height(px(17.))
+                        .child(task.content.clone()),
                 )
                 .when_some(execution_label(task), |row, metadata| row.child(metadata))
                 .child(
@@ -875,27 +882,86 @@ fn task_row((index, task): (usize, &Task)) -> impl IntoElement {
                                 .aria_label(format!("Difficulty: {difficulty}"))
                                 .child(stars),
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .h(px(4.))
-                                .rounded_full()
-                                .bg(rgb(TRACK))
-                                .id("progress")
-                                .role(Role::ProgressIndicator)
-                                .aria_label("Task progress")
-                                .aria_numeric_value(task.progress as f64)
-                                .aria_min_numeric_value(0.)
-                                .aria_max_numeric_value(100.)
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(task.progress as f32 / 100.))
-                                        .rounded_full()
-                                        .bg(rgb(accent)),
-                                ),
-                        ),
+                        .child(task_progress(task, phase)),
                 ),
+        )
+}
+
+fn task_progress(task: &Task, phase: Option<f32>) -> impl IntoElement + use<> {
+    let progress = if task.completed {
+        "Done".to_string()
+    } else {
+        format!("{}%", task.progress)
+    };
+    let accent = if task.completed { COMPLETE } else { PROGRESS };
+    let step = task.current_step.clone().map(SharedString::from);
+    let fill = div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .h_full()
+        .w(relative(task.progress as f32 / 100.))
+        .rounded(px(5.))
+        .overflow_hidden()
+        .bg(rgb(accent))
+        .when_some(
+            phase.filter(|_| !task.completed && task.progress > 0),
+            |fill, phase| {
+                fill.child(
+                    div()
+                        .absolute()
+                        .left(relative(phase * 1.6 - 0.6))
+                        .w(relative(0.6))
+                        .h_full()
+                        .flex()
+                        .children([90., 270.].map(|angle| {
+                            div().flex_1().h_full().bg(linear_gradient(
+                                angle,
+                                linear_color_stop(rgb(PROGRESS), 0.),
+                                linear_color_stop(rgb(GLINT), 1.),
+                            ))
+                        })),
+                )
+            },
+        );
+    div()
+        .flex_1()
+        .min_w_0()
+        .relative()
+        .h(px(21.))
+        .rounded(px(5.))
+        .overflow_hidden()
+        .bg(rgb(TRACK))
+        .id("progress")
+        .role(Role::ProgressIndicator)
+        .aria_label(step.clone().unwrap_or_else(|| "Task progress".into()))
+        .aria_numeric_value(task.progress as f64)
+        .aria_min_numeric_value(0.)
+        .aria_max_numeric_value(100.)
+        .when_some(step.clone(), |bar, label| {
+            bar.tooltip(move |_, cx| cx.new(|_| LabelTooltip(label.clone())).into())
+        })
+        .child(fill)
+        .child(
+            div()
+                .relative()
+                .size_full()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(8.))
+                .text_color(rgb(0xffffff))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(11.))
+                .line_height(px(15.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .child(step.unwrap_or_default()),
+                )
+                .child(div().flex_none().font_family(MONO).child(progress)),
         )
 }
 
