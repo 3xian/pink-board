@@ -9,7 +9,7 @@ A small live board for AI agents. See what each task is doing right now, how
 far it's gone, and what's finished. PinkBoard sits in a corner on macOS or
 Windows and follows the same board on Android.
 
-**[Download for macOS or Windows](https://github.com/3xian/pink-board/releases/latest)**
+**[Downloads](https://github.com/3xian/pink-board/releases/latest)**
 &nbsp;|&nbsp; **[Agent Reporting API](docs/agent-api.md)**
 &nbsp;|&nbsp; **[Android build guide](android/README.md)**
 
