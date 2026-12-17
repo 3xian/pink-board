@@ -131,7 +131,7 @@ fn replace_from(
     body: Result<Json<JsonObject<Snapshot>>, JsonRejection>,
     source: Source,
 ) -> Response {
-    let snapshot = match body {
+    let mut snapshot = match body {
         Ok(Json(JsonObject(snapshot))) => snapshot,
         Err(err) => {
             return error(
@@ -140,7 +140,7 @@ fn replace_from(
             );
         }
     };
-    if let Err(message) = snapshot.validate() {
+    if let Err(message) = snapshot.validate_and_normalize() {
         return error(StatusCode::UNPROCESSABLE_ENTITY, message);
     }
     match board.replace(snapshot, source) {

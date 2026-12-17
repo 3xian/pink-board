@@ -220,6 +220,106 @@ async fn optional_model_metadata_round_trips_to_both_clients() {
 }
 
 #[tokio::test]
+async fn current_step_is_normalized_and_broadcast_by_both_publishers() {
+    let server = Server::with_report();
+    let mut stream = server.get("events").await;
+    assert_eq!(snapshot(&mut stream).await, board(&[]));
+
+    let mut legacy = task("build", 20);
+    let mut dot = task("dot:test", 50);
+    let mut posted = legacy.clone();
+    posted["current_step"] = json!(format!("  {}\u{3000}", "🚀".repeat(100)));
+    legacy["current_step"] = json!("🚀".repeat(100));
+    let response = server.post(&board(&[posted])).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let expected = board(std::slice::from_ref(&legacy));
+    assert_eq!(response.json::<Value>().await.unwrap(), expected);
+    assert_eq!(snapshot(&mut stream).await, expected);
+
+    for step in ["Preparing tests", "Checking API responses"] {
+        dot["current_step"] = json!(step);
+        let response = server.report(&board(std::slice::from_ref(&dot))).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let combined = board(&[legacy.clone(), dot.clone()]);
+        assert_eq!(current(&server).await, combined);
+        assert_eq!(snapshot(&mut stream).await, combined);
+    }
+
+    let cleared = board(&[task("build", 20), task("dot:test", 50)]);
+    dot["current_step"] = Value::Null;
+    assert_eq!(
+        server.report(&board(&[dot])).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        snapshot(&mut stream).await,
+        board(&[legacy.clone(), task("dot:test", 50)])
+    );
+    for blank in ["", "   ", "\u{3000}"] {
+        legacy["current_step"] = json!(blank);
+        let response = server.post(&board(std::slice::from_ref(&legacy))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.json::<Value>().await.unwrap(),
+            board(&[task("build", 20)])
+        );
+    }
+    assert_eq!(snapshot(&mut stream).await, cleared);
+    assert_eq!(current(&server).await, cleared);
+}
+
+#[tokio::test]
+async fn invalid_step_keeps_both_lists_and_sends_no_event() {
+    let server = Server::with_report();
+    let legacy = task("original", 20);
+    let dot = task("dot:running", 45);
+    accepted(&server, &board(std::slice::from_ref(&legacy))).await;
+    assert_eq!(
+        server
+            .report(&board(std::slice::from_ref(&dot)))
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let original = board(&[legacy, dot]);
+    let mut stream = server.get("events").await;
+    assert_eq!(snapshot(&mut stream).await, original);
+
+    for bad in [
+        json!(42),
+        json!(false),
+        json!([]),
+        json!({}),
+        json!("\t"),
+        json!("text\r"),
+        json!("\ntext"),
+        json!("left\u{0000}right"),
+        json!("left\u{0085}right"),
+        json!("left\u{2028}right"),
+        json!("\u{2029}"),
+        json!("🔥".repeat(101)),
+    ] {
+        for prefix in ["", "dot:"] {
+            let mut invalid = task(&format!("{prefix}bad"), 60);
+            invalid["current_step"] = bad.clone();
+            let update = board(&[task(&format!("{prefix}valid"), 1), invalid]);
+            let response = if prefix.is_empty() {
+                server.post(&update).await
+            } else {
+                server.report(&update).await
+            };
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        }
+    }
+    assert_eq!(current(&server).await, original);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), stream.chunk())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn invalid_model_metadata_rejects_entire_snapshot() {
     let server = Server::start();
     let original = board(&[task("original", 45)]);

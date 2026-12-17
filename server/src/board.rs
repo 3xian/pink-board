@@ -33,10 +33,12 @@ struct Task {
     model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     thinking_level: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    current_step: Option<String>,
 }
 
 impl Task {
-    fn validate(&self) -> Result<(), &'static str> {
+    fn validate_and_normalize(&mut self) -> Result<(), &'static str> {
         if matches!(self.id.as_str(), "." | "..")
             || !(1..=128).contains(&self.id.len())
             || !self
@@ -71,6 +73,19 @@ impl Task {
             return Err(
                 "thinking_level must be trimmed text of 1 to 24 characters with no control characters",
             );
+        }
+        if let Some(raw) = self.current_step.as_deref() {
+            let step = raw.trim();
+            if raw
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                || step.chars().count() > 100
+            {
+                return Err(
+                    "current_step must be a single line of up to 100 characters with no controls",
+                );
+            }
+            self.current_step = (!step.is_empty()).then(|| step.to_owned());
         }
         Ok(())
     }
@@ -119,13 +134,13 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn validate(&self) -> Result<(), &'static str> {
+    pub fn validate_and_normalize(&mut self) -> Result<(), &'static str> {
         if self.tasks.len() > MAX_TASKS {
             return Err("tasks must contain at most 256 items");
         }
         let mut ids = HashSet::with_capacity(self.tasks.len());
-        for JsonObject(task) in &self.tasks {
-            task.validate()?;
+        for JsonObject(task) in &mut self.tasks {
+            task.validate_and_normalize()?;
             if !ids.insert(&task.id) {
                 return Err("task ids must be unique");
             }

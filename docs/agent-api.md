@@ -1,6 +1,6 @@
 # PinkBoard Agent API
 
-**POST `/v1/tasks`** with the complete ordered task list. One request replaces the whole board. Omitted tasks disappear; `{"tasks":[]}` clears it. The list lives in memory, so republish it after a server restart. The agent does not need a long connection.
+**POST `/v1/tasks`** with the complete ordered task list. Each request replaces your full list, not just the changed tasks. Omitted tasks disappear; `{"tasks":[]}` clears it. The list lives in memory, so republish it after a server restart. The agent does not need a long connection.
 
 ## Report a list
 
@@ -13,11 +13,11 @@ PINK_BOARD_URL="${PINK_BOARD_URL:-http://127.0.0.1:8787}"
 printf 'Authorization: Bearer %s\n' "$PINK_BOARD_TOKEN" |
   curl -q -fsS --connect-timeout 5 --max-time 15 \
     -H @- -H 'Content-Type: application/json' \
-    --data-binary '{"tasks":[{"id":"build:42","content":"Build the API","difficulty":"medium","progress":65,"completed":false,"model":"Astra 6.3","thinking_level":"High"}]}' \
+    --data-binary '{"tasks":[{"id":"build:42","content":"Build the API","current_step":"Running integration tests","difficulty":"medium","progress":65,"completed":false,"model":"Astra 6.3","thinking_level":"High"}]}' \
     "${PINK_BOARD_URL%/}/v1/tasks"
 ```
 
-The example targets a local server. Set `PINK_BOARD_URL` to your own HTTPS origin for a remote server. Both model fields are optional.
+The example targets a local server. Set `PINK_BOARD_URL` to your own HTTPS origin for a remote server. Keep `content` stable and refresh `current_step` as work advances, even if the percentage is unchanged.
 
 ## Fields
 
@@ -27,13 +27,14 @@ Send 0–256 task objects, up to 1 MiB. Supply the required fields and no unreco
 | --- | --- |
 | `id` | Unique in the list; 1–128 ASCII letters, digits, `.`, `_`, `:`, or `-`; not `.` or `..`. |
 | `content` | Nonblank text, up to 512 Unicode scalar values; no controls except tab and line breaks. |
+| `current_step` (optional) | Activity shown in the progress bar. One line, no control characters, up to 100 Unicode scalar values after trimming. Missing, null, or blank clears it. |
 | `difficulty` | `easy`, `medium`, or `hard`. |
 | `progress` | Integer 0–100. |
 | `completed` | Boolean; true exactly when progress is 100. |
 | `model` (optional) | Display label, e.g. "Astra 6.3", up to 64 Unicode scalar values. |
 | `thinking_level` (optional) | Display label, e.g. "High", up to 24 Unicode scalar values. |
 
-Each optional label must be nonblank with no leading or trailing whitespace or control characters. Casing is preserved. Omit either field or send `null` when unknown; missing labels are not returned or inferred.
+The optional `model` and `thinking_level` labels must be nonblank with no leading or trailing whitespace or control characters. Casing is preserved. Omit either field or send `null` when unknown; missing labels are not returned or inferred.
 
 ## Results
 
@@ -64,5 +65,5 @@ list would breach the shared desktop limit (256 tasks or 1 MiB); nothing was
 changed. Legacy posts retain priority: if a subsequent legacy update fills the
 board, the Dot list stays in memory but is omitted from the feed until it fits
 again. Drop completed tasks about 10 minutes after completion when preparing
-the next report. Send brief task summaries only; never include customer data
+the next report. Keep titles and steps brief; never include customer data
 or credentials.
