@@ -46,7 +46,12 @@ namespace PinkBoard {
   internal sealed class BoardWindow : Window {
     private static readonly Brush Shell = Ink(0x191B20), Card = Ink(0x22252C), Line = Ink(0x333741);
     private static readonly Brush TextInk = Ink(0xF0F1F4), Muted = Ink(0xA8AEBB);
+    private static readonly Brush Thinking = Ink(0x8AB4F8);
     private static readonly Brush Done = Ink(0x226A53);
+    private static readonly Brush MarkBack = Ink(0xA3A3A3);
+    private const double StarSize = 16;
+    private static readonly Brush StarFill = CreateStarFill();
+    private static readonly Geometry Star = CreateStar();
     private readonly TranslateTransform sweep = new TranslateTransform(-1, 0);
     private readonly LinearGradientBrush active = new LinearGradientBrush(
       Color.FromRgb(0x34, 0x58, 0xB4), Color.FromRgb(0x34, 0x58, 0xB4), 0);
@@ -86,11 +91,7 @@ namespace PinkBoard {
       header.Children.Add(IconButton("\uE8BB", "Hide", delegate { Close(); }));
       header.Children.Add(IconButton("\uE713", "Settings", delegate { Settings(); }));
       var identity = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-      var mark = new System.Windows.Shapes.Path {
-        Width = 21, Height = 16, Stretch = Stretch.Uniform, Stroke = Muted, StrokeThickness = 2.2,
-        StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round,
-        Data = Geometry.Parse("M 1,7 L 5,11 L 14,2 M 8,9 L 12,13 L 21,4")
-      };
+      var mark = new BoardMark { Width = 18, Height = 18, VerticalAlignment = VerticalAlignment.Center };
       identity.Children.Add(mark);
       var brand = Label("PinkBoard", 13, TextInk, FontWeights.SemiBold);
       brand.Margin = new Thickness(8, 0, 0, 0);
@@ -98,8 +99,7 @@ namespace PinkBoard {
       header.Children.Add(identity);
       layout.Children.Add(header);
 
-      var baseLine = new Border { BorderBrush = Line, BorderThickness = new Thickness(0, 1, 0, 0),
-        Padding = new Thickness(12, 7, 12, 8), Child = footer };
+      var baseLine = new Border { Padding = new Thickness(12, 7, 12, 8), Child = footer };
       DockPanel.SetDock(baseLine, Dock.Bottom);
       layout.Children.Add(baseLine);
       scroll = new ScrollViewer {
@@ -305,11 +305,14 @@ namespace PinkBoard {
         track.Children.Add(fill);
       }
       var labels = new DockPanel { Margin = new Thickness(8, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
-      var percent = Label(task.completed ? "Done" : task.progress.ToString(CultureInfo.InvariantCulture) + "%",
+      FrameworkElement status = task.completed ? (FrameworkElement)new TextBlock {
+        Text = "\uE73E", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 10,
+        Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center
+      } : Label(task.progress.ToString(CultureInfo.InvariantCulture) + "%",
         11, Brushes.White, FontWeights.SemiBold);
-      percent.Margin = new Thickness(8, 0, 0, 0);
-      DockPanel.SetDock(percent, Dock.Right);
-      labels.Children.Add(percent);
+      status.Margin = new Thickness(8, 0, 0, 0);
+      DockPanel.SetDock(status, Dock.Right);
+      labels.Children.Add(status);
       var step = Label(task.current_step ?? "", 11, Brushes.White, FontWeights.SemiBold);
       step.TextWrapping = TextWrapping.NoWrap;
       step.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -325,15 +328,17 @@ namespace PinkBoard {
       body.Children.Add(ProgressTrack(task));
       int difficulty = task.difficulty == "hard" ? 3 : task.difficulty == "medium" ? 2 : 1;
       var details = new DockPanel();
-      var stars = Label(new string('\u2605', difficulty), 10, Muted);
-      stars.Margin = new Thickness(0, 0, 9, 0);
-      AutomationProperties.SetName(stars, "Difficulty " + difficulty + " out of 3");
+      var stars = DifficultyStars(difficulty);
       DockPanel.SetDock(stars, Dock.Left);
       details.Children.Add(stars);
-      var meta = new List<string>();
-      if (!string.IsNullOrWhiteSpace(task.model)) meta.Add(task.model);
-      if (!string.IsNullOrWhiteSpace(task.thinking_level)) meta.Add(task.thinking_level);
-      details.Children.Add(Label(string.Join(" / ", meta), 11, Muted));
+      var meta = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+      if (!string.IsNullOrWhiteSpace(task.model)) meta.Children.Add(Label(task.model, 11, Muted));
+      if (!string.IsNullOrWhiteSpace(task.thinking_level)) {
+        var thinking = Label(task.thinking_level, 11, Thinking);
+        if (meta.Children.Count > 0) thinking.Margin = new Thickness(7, 0, 0, 0);
+        meta.Children.Add(thinking);
+      }
+      details.Children.Add(meta);
       body.Children.Add(details);
       return new Border { Background = Card, BorderBrush = Line, BorderThickness = new Thickness(1),
         CornerRadius = new CornerRadius(9), Padding = new Thickness(10, 8, 10, 7),
@@ -403,6 +408,82 @@ namespace PinkBoard {
       button.Click += click;
       DockPanel.SetDock(button, Dock.Right);
       return button;
+    }
+
+    private static FrameworkElement DifficultyStars(int count) {
+      var stars = new Canvas { Width = 34, Height = StarSize, Margin = new Thickness(0, 0, 5, 0),
+        VerticalAlignment = VerticalAlignment.Center };
+      for (int i = 0; i < count; i++) {
+        var star = new System.Windows.Shapes.Path {
+          Width = StarSize, Height = StarSize, Data = Star, Fill = StarFill, Stroke = Shell, StrokeThickness = 1.8,
+          StrokeLineJoin = PenLineJoin.Round, Stretch = Stretch.None
+        };
+        Canvas.SetLeft(star, i * 9);
+        stars.Children.Add(star);
+      }
+      AutomationProperties.SetName(stars, "Difficulty " + count + " out of 3");
+      return stars;
+    }
+
+    private static Brush CreateStarFill() {
+      var fill = new LinearGradientBrush(Color.FromRgb(0xB8, 0xB8, 0xB8),
+        Color.FromRgb(0x8C, 0x8C, 0x8C), 90);
+      fill.Freeze();
+      return fill;
+    }
+
+    private static Geometry CreateStar() {
+      const double radius = StarSize / 2;
+      var points = new Point[10];
+      for (int i = 0; i < 10; i++) {
+        double angle = i * Math.PI / 5 - Math.PI / 2;
+        double r = i % 2 == 0 ? radius : radius * 0.49;
+        points[i] = new Point(radius + r * Math.Cos(angle), radius + r * Math.Sin(angle));
+      }
+      var figure = new PathFigure { IsClosed = true, IsFilled = true,
+        StartPoint = Soften(points[0], points[9]) };
+      for (int i = 0; i < 10; i++) {
+        Point vertex = points[i];
+        figure.Segments.Add(new QuadraticBezierSegment(vertex,
+          Soften(vertex, points[(i + 1) % 10]), true));
+      }
+      var geometry = new PathGeometry();
+      geometry.Figures.Add(figure);
+      geometry.Freeze();
+      return geometry;
+    }
+
+    private static Point Soften(Point from, Point to) {
+      return new Point(from.X + (to.X - from.X) * 0.12, from.Y + (to.Y - from.Y) * 0.12);
+    }
+
+    private static void DrawCheck(DrawingContext context, Pen pen, double unit, params double[] coords) {
+      var geometry = new StreamGeometry();
+      using (var sink = geometry.Open()) {
+        sink.BeginFigure(new Point(coords[0] * unit, coords[1] * unit), false, false);
+        for (int i = 2; i < coords.Length; i += 2)
+          sink.LineTo(new Point(coords[i] * unit, coords[i + 1] * unit), true, true);
+      }
+      geometry.Freeze();
+      context.DrawGeometry(null, pen, geometry);
+    }
+
+    private static Pen RoundPen(Brush brush, double thickness) {
+      var pen = new Pen(brush, thickness) {
+        StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round
+      };
+      pen.Freeze();
+      return pen;
+    }
+
+    private sealed class BoardMark : FrameworkElement {
+      protected override void OnRender(DrawingContext context) {
+        double unit = Math.Min(ActualWidth, ActualHeight) / 64;
+        if (unit <= 0) return;
+        DrawCheck(context, RoundPen(MarkBack, unit * 9), unit, 9, 31, 20, 42, 44, 14);
+        DrawCheck(context, RoundPen(Shell, unit * 15), unit, 23, 38, 34, 49, 55, 24);
+        DrawCheck(context, RoundPen(TextInk, unit * 10), unit, 23, 38, 34, 49, 55, 24);
+      }
     }
 
     private static TextBlock Label(string text, double size, Brush brush, FontWeight? weight = null) {
